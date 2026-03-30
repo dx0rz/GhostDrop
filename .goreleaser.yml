@@ -1,0 +1,79 @@
+project_name: ghostdrop
+
+before:
+  hooks:
+    - go mod tidy
+
+builds:
+  - id: ghostdrop-cli
+    main: ./cmd/ghostdrop
+    binary: GhostDrop-CLI
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+  - id: ghostdrop-gui
+    main: ./cmd/ghostdrop
+    binary: GhostDrop-GUI
+    tags:
+      - wails
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w -X main.version={{.Version}}
+
+archives:
+  - id: cli-archive
+    builds:
+      - ghostdrop-cli
+    formats: ["tar.gz"]
+    name_template: "{{ .ProjectName }}-CLI_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: ["zip"]
+
+  - id: gui-archive
+    builds:
+      - ghostdrop-gui
+    formats: ["tar.gz"]
+    name_template: "{{ .ProjectName }}-GUI_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    format_overrides:
+      - goos: windows
+        formats: ["zip"]
+
+nfpms:
+  - id: linux-packages
+    package_name: ghostdrop-cli
+    builds:
+      - ghostdrop-cli
+    file_name_template: "{{ .ConventionalFileName }}"
+    homepage: "https://github.com/abdalla/GhostDrop"
+    maintainer: "GhostDrop Team"
+    description: "High-performance secure LAN and P2P file transfer"
+    license: "MIT"
+    formats:
+      - deb
+    bindir: /usr/bin
+    contents:
+      - src: LICENSE
+        dst: /usr/share/doc/ghostdrop/LICENSE
+
+checksum:
+  name_template: "checksums.txt"
+
+changelog:
+  sort: asc
+  use: git

@@ -1,0 +1,582 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>GhostDrop Receiver</title>
+    <style>
+      :root {
+        --bg1: #0a0a0a;
+        --bg2: #010101;
+        --accent: #00ffff;
+        --accent2: #0088ff;
+        --text-primary: #ffffff;
+        --text-secondary: #b8c5d0;
+        --text-muted: #7a8a99;
+        --panel: rgba(10, 10, 10, 0.92);
+        --border-light: rgba(0, 255, 255, 0.25);
+        --border-focus: rgba(0, 255, 255, 0.6);
+        --success: #00ff88;
+        --error: #ff3333;
+      }
+      * {
+        box-sizing: border-box;
+      }
+      html, body {
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        min-height: 100vh;
+        font-family: "Geist Mono", "JetBrains Mono", "Fira Code", monospace;
+        color: var(--text-primary);
+        background:
+          radial-gradient(circle at 15% 25%, #001a2e 0%, transparent 45%),
+          radial-gradient(circle at 85% 75%, #0f1520 0%, transparent 50%),
+          linear-gradient(145deg, var(--bg1), var(--bg2));
+        display: grid;
+        place-items: center;
+        padding: 16px;
+        min-height: 100dvh;
+      }
+      .card {
+        width: clamp(280px, 100%, 920px);
+        border: 1px solid var(--border-light);
+        background: var(--panel);
+        backdrop-filter: blur(12px);
+        border-radius: 16px;
+        padding: clamp(16px, 5vw, 28px);
+        box-shadow:
+          0 0 40px rgba(0, 255, 255, 0.12),
+          inset 0 0 30px rgba(0, 255, 255, 0.05);
+        transition: all 300ms ease;
+      }
+      h1 {
+        margin: 0 0 8px;
+        letter-spacing: 2px;
+        color: var(--accent);
+        font-size: clamp(20px, 5vw, 32px);
+        text-shadow: 0 0 20px rgba(0, 255, 255, 0.3);
+      }
+      p {
+        color: var(--text-secondary);
+        margin: 6px 0;
+        font-size: clamp(13px, 2.5vw, 14px);
+      }
+      .drop {
+        margin-top: 20px;
+        border: 2px dashed var(--border-light);
+        border-radius: 12px;
+        padding: clamp(16px, 4vw, 32px) clamp(12px, 3vw, 20px);
+        text-align: center;
+        transition: all 250ms ease;
+        min-height: clamp(100px, 30vw, 160px);
+        display: grid;
+        place-items: center;
+        gap: 12px;
+        color: var(--text-secondary);
+        font-size: clamp(13px, 3vw, 15px);
+      }
+      .drop.active {
+        transform: scale(1.02);
+        border-color: var(--accent);
+        background: rgba(0, 255, 255, 0.05);
+        box-shadow: 0 0 25px rgba(0, 255, 255, 0.25), inset 0 0 20px rgba(0, 255, 255, 0.08);
+      }
+      .tools {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 12px;
+        margin-top: 18px;
+      }
+      .tool {
+        border: 1px solid var(--border-light);
+        border-radius: 10px;
+        padding: clamp(12px, 3vw, 16px);
+        background: rgba(0, 255, 255, 0.02);
+        transition: all 200ms ease;
+      }
+      .tool:hover {
+        border-color: var(--border-focus);
+        background: rgba(0, 255, 255, 0.05);
+      }
+      .tool strong {
+        display: block;
+        color: var(--accent);
+        font-size: clamp(12px, 2.5vw, 14px);
+        margin-bottom: 8px;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+      textarea,
+      input[type="text"],
+      input[type="range"] {
+        width: 100%;
+        font-family: inherit;
+        color: var(--text-primary);
+        background: rgba(0, 20, 30, 0.6);
+        border: 1px solid var(--border-light);
+        border-radius: 6px;
+        margin-top: 8px;
+        transition: all 200ms ease;
+      }
+      textarea,
+      input[type="text"] {
+        padding: 10px 12px;
+        font-size: clamp(13px, 2vw, 14px);
+      }
+      textarea:focus,
+      input[type="text"]:focus {
+        outline: none;
+        border-color: var(--border-focus);
+        background: rgba(0, 50, 70, 0.8);
+        box-shadow: 0 0 12px rgba(0, 255, 255, 0.15);
+      }
+      textarea {
+        resize: vertical;
+        min-height: 80px;
+      }
+      button {
+        margin-top: 12px;
+        background: linear-gradient(135deg, rgba(0, 255, 255, 0.1), rgba(0, 136, 255, 0.08));
+        color: var(--text-primary);
+        border: 1px solid var(--border-light);
+        border-radius: 8px;
+        padding: clamp(8px, 2vw, 12px) clamp(12px, 3vw, 18px);
+        font-weight: 600;
+        cursor: pointer;
+        font-size: clamp(12px, 2.2vw, 14px);
+        transition: all 200ms ease;
+        text-transform: uppercase;
+        letter-spacing: 0.5px;
+      }
+      button:hover {
+        border-color: var(--border-focus);
+        background: linear-gradient(135deg, rgba(0, 255, 255, 0.2), rgba(0, 136, 255, 0.15));
+        box-shadow: 0 0 15px rgba(0, 255, 255, 0.2);
+        transform: translateY(-1px);
+      }
+      button:active {
+        transform: translateY(0);
+      }
+      button:disabled {
+        opacity: 0.5;
+        cursor: not-allowed;
+        border-color: var(--border-light);
+        background: linear-gradient(135deg, rgba(0, 255, 255, 0.05), rgba(0, 136, 255, 0.04));
+      }
+      button:disabled:hover {
+        border-color: var(--border-light);
+        background: linear-gradient(135deg, rgba(0, 255, 255, 0.05), rgba(0, 136, 255, 0.04));
+        box-shadow: none;
+        transform: none;
+      }
+      .row {
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        align-items: center;
+      }
+      #speedValue, #recState {
+        color: var(--text-secondary);
+        font-size: clamp(12px, 2vw, 13px);
+      }
+      ul {
+        margin: 14px 0 0;
+        padding-left: clamp(16px, 3vw, 24px);
+        list-style: none;
+      }
+      ul li {
+        color: var(--text-secondary);
+        margin: 6px 0;
+        padding-left: 12px;
+        position: relative;
+        font-size: clamp(12px, 2vw, 13px);
+        word-break: break-word;
+      }
+      ul li:before {
+        content: "▸";
+        position: absolute;
+        left: 0;
+        color: var(--accent);
+      }
+
+      /* Mobile-first adjustments */
+      @media (max-width: 480px) {
+        body {
+          padding: 12px;
+        }
+        .card {
+          padding: 14px;
+          border-radius: 12px;
+        }
+        .tools {
+          grid-template-columns: 1fr;
+          gap: 10px;
+        }
+        button {
+          width: 100%;
+        }
+        h1 {
+          margin-bottom: 6px;
+        }
+      }
+
+      /* Tablet adjustments */
+      @media (min-width: 481px) and (max-width: 768px) {
+        .tools {
+          grid-template-columns: 1fr 1fr;
+        }
+      }
+
+      /* Desktop adjustments */
+      @media (min-width: 769px) {
+        .card {
+          box-shadow:
+            0 0 50px rgba(0, 255, 255, 0.15);
+        }
+      }
+
+      /* Landscape mode adjustments */
+      @media (max-height: 600px) {
+        body {
+          padding: 8px;
+        }
+        .card {
+          padding: 12px;
+        }
+        p {
+          margin: 4px 0;
+        }
+      }
+
+      /* High DPI / Retina display */
+      @media (-webkit-min-device-pixel-ratio: 2), (min-resolution: 192dpi) {
+        body {
+          background-attachment: fixed;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <section class="card">
+      <h1>GhostDrop Receiver</h1>
+      <p>
+        Drop files here and they will stream directly to disk on the sender
+        machine.
+      </p>
+      <p id="status">Status: waiting...</p>
+      <div id="drop" class="drop">
+        Drag and drop files here
+        <br />
+        <button id="pick" type="button">Choose Files</button>
+        <input id="input" type="file" multiple hidden />
+      </div>
+      <div class="tool" style="margin-top: 12px">
+        <strong>Speed Limiter</strong>
+        <div class="row" style="margin-top: 8px; align-items: center">
+          <input
+            id="speed"
+            type="range"
+            min="0"
+            max="200"
+            value="0"
+            style="width: 100%"
+          />
+          <span id="speedValue">0 MB/s</span>
+        </div>
+      </div>
+      <ul id="log"></ul>
+      <div class="tools">
+        <div class="tool">
+          <strong>Quick Note (Plain Text)</strong>
+          <textarea
+            id="note"
+            rows="4"
+            placeholder="Type note..."
+          ></textarea>
+          <div class="row">
+            <button id="saveNote" type="button">Save Note</button>
+          </div>
+        </div>
+        <div class="tool">
+          <strong>Voice Memo</strong>
+          <p id="recState">🎙️ Idle</p>
+          <div class="row">
+            <button id="recStart" type="button">Start Recording</button>
+            <button id="recStop" type="button" disabled>Stop & Upload</button>
+          </div>
+        </div>
+      </div>
+    </section>
+    <script>
+      const drop = document.getElementById("drop");
+      const input = document.getElementById("input");
+      const pick = document.getElementById("pick");
+      const log = document.getElementById("log");
+      const status = document.getElementById("status");
+      const saveNoteBtn = document.getElementById("saveNote");
+      const noteInput = document.getElementById("note");
+      const recState = document.getElementById("recState");
+      const recStart = document.getElementById("recStart");
+      const recStop = document.getElementById("recStop");
+      const speed = document.getElementById("speed");
+      const speedValue = document.getElementById("speedValue");
+
+      const token =
+        new URLSearchParams(window.location.search).get("token") || "";
+
+      let mediaRecorder = null;
+      let mediaStream = null;
+      let audioChunks = [];
+      let ws = null;
+
+      setupClipboardSocket();
+      initSpeedLimiter();
+
+      const prevent = (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+      };
+      ["dragenter", "dragover", "dragleave", "drop"].forEach((ev) => {
+        window.addEventListener(ev, prevent, false);
+        drop.addEventListener(ev, prevent, false);
+      });
+      ["dragenter", "dragover"].forEach((ev) =>
+        drop.addEventListener(ev, () => drop.classList.add("active")),
+      );
+      ["dragleave", "drop"].forEach((ev) =>
+        drop.addEventListener(ev, () => drop.classList.remove("active")),
+      );
+
+      drop.addEventListener("drop", (e) => upload(e.dataTransfer.files));
+      pick.addEventListener("click", () => input.click());
+      input.addEventListener("change", () => upload(input.files));
+
+      async function upload(files) {
+        if (!files || files.length === 0) return;
+
+        for (const file of [...files]) {
+          status.textContent = `Status: uploading ${file.name}...`;
+          try {
+            await uploadResumable(file);
+            appendLog(`${file.name} | complete | SHA-256 verified on receiver`);
+            status.textContent = `Status: upload complete (${file.name})`;
+          } catch (err) {
+            status.textContent = "Status: error";
+            appendLog("Upload failed: " + err.message);
+          }
+        }
+      }
+
+      async function uploadResumable(file) {
+        const q = token
+          ? `?token=${encodeURIComponent(token)}&filename=${encodeURIComponent(file.name)}`
+          : `?filename=${encodeURIComponent(file.name)}`;
+        const startRes = await fetch(`/api/upload/start${q}`, {
+          method: "POST",
+        });
+        const startJson = await startRes.json();
+        if (!startRes.ok) throw new Error("start failed");
+
+        const uploadId = startJson.upload_id;
+        let offset = Number(startJson.offset || 0);
+        const CHUNK = 8 * 1024 * 1024;
+
+        while (offset < file.size) {
+          const next = Math.min(offset + CHUNK, file.size);
+          const blob = file.slice(offset, next);
+          const chunkQ = token
+            ? `?token=${encodeURIComponent(token)}&upload_id=${encodeURIComponent(uploadId)}&offset=${offset}`
+            : `?upload_id=${encodeURIComponent(uploadId)}&offset=${offset}`;
+          const chunkRes = await fetch(`/api/upload/chunk${chunkQ}`, {
+            method: "PATCH",
+            body: blob,
+          });
+          if (!chunkRes.ok)
+            throw new Error("chunk upload failed at offset " + offset);
+          const chunkJson = await chunkRes.json();
+          offset = Number(chunkJson.offset || next);
+        }
+
+        const finishQ = token
+          ? `?token=${encodeURIComponent(token)}&upload_id=${encodeURIComponent(uploadId)}`
+          : `?upload_id=${encodeURIComponent(uploadId)}`;
+        const finishRes = await fetch(`/api/upload/finish${finishQ}`, {
+          method: "POST",
+        });
+        if (!finishRes.ok) throw new Error("finish failed");
+        const out = await finishRes.json();
+        appendLog(
+          `${file.name} | SHA256 ${String(out.sha256 || "").slice(0, 16)}...`,
+        );
+      }
+
+      function appendLog(text) {
+        const li = document.createElement("li");
+        li.textContent = text;
+        log.prepend(li);
+      }
+
+      saveNoteBtn.addEventListener("click", async () => {
+        const payload = {
+          note: noteInput.value,
+        };
+        const res = await fetch(
+          `/api/note${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify(payload),
+          },
+        );
+        if (!res.ok) {
+          appendLog("Note save failed");
+          return;
+        }
+        const json = await res.json();
+        appendLog(`Note saved: ${json.path}`);
+        noteInput.value = "";
+      });
+
+      window.addEventListener("paste", async (e) => {
+        const txt = e.clipboardData?.getData("text") || "";
+        if (!txt.trim()) return;
+        await fetch(
+          `/api/clipboard${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ text: txt, source: "web" }),
+          },
+        );
+      });
+
+      recStart.addEventListener("click", async () => {
+        if (mediaRecorder && mediaRecorder.state === "recording") return;
+
+        try {
+          mediaStream = await navigator.mediaDevices.getUserMedia({
+            audio: {
+              echoCancellation: true,
+              noiseSuppression: true,
+              autoGainControl: true,
+            },
+          });
+          mediaRecorder = new MediaRecorder(mediaStream, {
+            mimeType: "audio/webm",
+          });
+          audioChunks = [];
+          
+          mediaRecorder.ondataavailable = (e) => {
+            if (e.data.size > 0) audioChunks.push(e.data);
+          };
+          
+          mediaRecorder.onerror = (e) => {
+            appendLog(`Recording error: ${e.error}`);
+            recState.textContent = "🎙️ Error";
+            recStart.disabled = false;
+            recStop.disabled = true;
+          };
+          
+          mediaRecorder.start();
+          recState.textContent = "🔴 Recording...";
+          recStart.disabled = true;
+          recStop.disabled = false;
+        } catch (err) {
+          appendLog(`Microphone access denied: ${err.message}`);
+          recState.textContent = "🎙️ Access denied";
+        }
+      });
+
+      recStop.addEventListener("click", async () => {
+        if (!mediaRecorder || mediaRecorder.state !== "recording") return;
+        
+        recState.textContent = "⏳ Processing...";
+        recStop.disabled = true;
+        
+        mediaRecorder.onstop = async () => {
+          try {
+            const blob = new Blob(audioChunks, { type: "audio/webm" });
+            const form = new FormData();
+            form.append("voice", blob, `memo_${Date.now()}.webm`);
+            
+            const res = await fetch(
+              `/api/voice${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+              {
+                method: "POST",
+                body: form,
+              },
+            );
+            
+            if (res.ok) {
+              appendLog("✓ Voice memo uploaded successfully");
+              recState.textContent = "🎙️ Idle";
+            } else {
+              appendLog("✗ Voice memo upload failed: " + res.status);
+              recState.textContent = "🎙️ Upload failed";
+            }
+          } catch (err) {
+            appendLog(`Upload error: ${err.message}`);
+            recState.textContent = "🎙️ Error";
+          } finally {
+            // Stop all audio tracks to release microphone
+            if (mediaStream) {
+              mediaStream.getTracks().forEach((track) => {
+                track.stop();
+              });
+              mediaStream = null;
+            }
+            mediaRecorder = null;
+            audioChunks = [];
+            recStart.disabled = false;
+            recStop.disabled = true;
+          }
+        };
+        
+        mediaRecorder.stop();
+      });
+
+      async function setupClipboardSocket() {
+        const proto = location.protocol === "https:" ? "wss" : "ws";
+        ws = new WebSocket(
+          `${proto}://${location.host}/ws/clipboard${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+        );
+        ws.onmessage = (ev) => {
+          try {
+            const msg = JSON.parse(ev.data);
+            appendLog(`Clipboard sync: ${msg.text}`);
+          } catch {
+            appendLog("Clipboard sync message received");
+          }
+        };
+      }
+
+      async function initSpeedLimiter() {
+        const res = await fetch(
+          `/api/limit${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+        );
+        if (res.ok) {
+          const json = await res.json();
+          const v = Number(json.mbps || 0);
+          speed.value = String(v);
+          speedValue.textContent = `${v} MB/s`;
+        }
+        speed.addEventListener("input", () => {
+          speedValue.textContent = `${speed.value} MB/s`;
+        });
+        speed.addEventListener("change", async () => {
+          await fetch(
+            `/api/limit${token ? `?token=${encodeURIComponent(token)}` : ""}`,
+            {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ mbps: Number(speed.value) }),
+            },
+          );
+          appendLog(`Speed limit set to ${speed.value} MB/s`);
+        });
+      }
+    </script>
+  </body>
+</html>
