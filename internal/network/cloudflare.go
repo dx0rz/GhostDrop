@@ -20,38 +20,70 @@ type CloudflareTunnel struct {
 	cmd        *exec.Cmd
 	publicURL  string
 	localPort  int
+	useTLS     bool
 	cancelFunc context.CancelFunc
 	readyC     chan string
 	failC      chan error
 	failOnce   sync.Once
+	urlOnce    sync.Once
 }
 
 // StartQuickTunnel starts a Cloudflare Quick Tunnel to expose local port
-func StartQuickTunnel(ctx context.Context, localPort int) (*CloudflareTunnel, error) {
+func StartQuickTunnel(ctx context.Context, localPort int, useTLS bool) (*CloudflareTunnel, error) {
+	var lastErr error
+	for attempt := 1; attempt <= 3; attempt++ {
+		tunnel, err := startQuickTunnelOnce(ctx, localPort, useTLS)
+		if err == nil {
+			return tunnel, nil
+		}
+		lastErr = err
+		if !strings.Contains(strings.ToLower(err.Error()), "rate-limited") || attempt == 3 {
+			break
+		}
+		backoff := time.Duration(attempt*2) * time.Second
+		fmt.Fprintf(os.Stderr, "[TUNNEL] rate limited, retrying in %s...\n", backoff)
+		select {
+		case <-time.After(backoff):
+		case <-ctx.Done():
+			return nil, fmt.Errorf("context cancelled")
+		}
+	}
+	return nil, lastErr
+}
+
+func startQuickTunnelOnce(parent context.Context, localPort int, useTLS bool) (*CloudflareTunnel, error) {
 	bin, err := cloudflaredBinaryPath()
 	if err != nil {
 		return nil, fmt.Errorf("cloudflared not found: %w", err)
 	}
 
-	ctx, cancel := context.WithCancel(ctx)
-	
+	ctx, cancel := context.WithCancel(parent)
+
 	tunnel := &CloudflareTunnel{
 		localPort:  localPort,
+		useTLS:     useTLS,
 		cancelFunc: cancel,
 		readyC:     make(chan string, 1),
 		failC:      make(chan error, 1),
 	}
 
-	// Start cloudflared tunnel
-	tunnel.cmd = exec.CommandContext(
-		ctx,
-		bin,
-		"tunnel",
-		"--url", fmt.Sprintf("http://127.0.0.1:%d", localPort),
-		"--no-autoupdate",
-	)
+	originScheme := "http"
+	if useTLS {
+		originScheme = "https"
+	}
 
-	// Capture stdout/stderr
+	args := []string{
+		"tunnel",
+		"--url", fmt.Sprintf("%s://127.0.0.1:%d", originScheme, localPort),
+		"--protocol", "http2",
+		"--no-autoupdate",
+	}
+	if useTLS {
+		args = append(args, "--no-tls-verify")
+	}
+
+	tunnel.cmd = exec.CommandContext(ctx, bin, args...)
+
 	stdout, err := tunnel.cmd.StdoutPipe()
 	if err != nil {
 		return nil, err
@@ -66,10 +98,8 @@ func StartQuickTunnel(ctx context.Context, localPort int) (*CloudflareTunnel, er
 		return nil, fmt.Errorf("failed to start cloudflared: %w", err)
 	}
 
-	// Read output and extract public URL
 	go tunnel.parseOutput(stdout, stderr)
 
-	// Wait for public URL with timeout
 	select {
 	case url := <-tunnel.readyC:
 		tunnel.publicURL = url
@@ -127,11 +157,13 @@ func (ct *CloudflareTunnel) scanStream(stream io.Reader) {
 	for scanner.Scan() {
 		line := scanner.Text()
 		if matches := urlPattern.FindStringSubmatch(line); len(matches) > 0 {
-			fmt.Fprintf(os.Stderr, "[TUNNEL] Public URL: %s\n", matches[0])
-			select {
-			case ct.readyC <- matches[0]:
-			default:
-			}
+			ct.urlOnce.Do(func() {
+				fmt.Fprintf(os.Stderr, "[TUNNEL] Public URL: %s\n", matches[0])
+				select {
+				case ct.readyC <- matches[0]:
+				default:
+				}
+			})
 			continue
 		}
 
@@ -197,7 +229,11 @@ func EnsureCloudflaredInstalled() (bool, string) {
 	}
 
 	target := filepath.Join(localBin, "cloudflared")
-	url := "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64"
+	binaryName, ok := cloudflaredLinuxBinaryName(runtime.GOARCH)
+	if !ok {
+		return false, fmt.Sprintf("cloudflared auto-install unsupported architecture: %s", runtime.GOARCH)
+	}
+	url := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/%s", binaryName)
 
 	cmd := exec.Command("sh", "-c", fmt.Sprintf("curl -fsSL %q -o %q && chmod +x %q", url, target, target))
 	if out, err := cmd.CombinedOutput(); err != nil {
@@ -209,6 +245,21 @@ func EnsureCloudflaredInstalled() (bool, string) {
 	}
 
 	return true, "installed cloudflared to ~/.local/bin"
+}
+
+func cloudflaredLinuxBinaryName(arch string) (string, bool) {
+	switch arch {
+	case "amd64":
+		return "cloudflared-linux-amd64", true
+	case "arm64":
+		return "cloudflared-linux-arm64", true
+	case "386":
+		return "cloudflared-linux-386", true
+	case "arm":
+		return "cloudflared-linux-arm", true
+	default:
+		return "", false
+	}
 }
 
 func cloudflaredBinaryPath() (string, error) {
@@ -240,6 +291,7 @@ macOS (Homebrew):
 Linux (Debian/Ubuntu):
   wget -q https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-linux-amd64.deb
   sudo dpkg -i cloudflared-linux-amd64.deb
+	# arm64 devices: use cloudflared-linux-arm64.deb instead
 
 Windows:
   Download: https://github.com/cloudflare/cloudflared/releases/latest

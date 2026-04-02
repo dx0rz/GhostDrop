@@ -11,6 +11,7 @@ type Options struct {
 	SaveDir           string
 	ShareDir          string
 	AccessToken       string
+	AccessPIN         string
 	EnableTLS         bool
 	EnableMDNS        bool
 	EnableP2P         bool

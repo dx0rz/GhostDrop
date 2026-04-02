@@ -11,6 +11,14 @@ import (
 	"github.com/abdalla/GhostDrop/internal/ui/tui"
 )
 
+const (
+	ansiReset = "\033[0m"
+	ansiCyan  = "\033[36m"
+	ansiBlue  = "\033[94m"
+	ansiGray  = "\033[90m"
+	ansiBold  = "\033[1m"
+)
+
 // Start launches a simple interactive menu and executes the selected option.
 func Start(opts config.Options) error {
 	reader := bufio.NewReader(os.Stdin)
@@ -79,61 +87,62 @@ func runTUIWithCloudflare(opts config.Options) error {
 }
 
 func runConfiguration(opts config.Options, reader *bufio.Reader) {
-	fmt.Println("\n" + strings.Repeat("=", 58))
-	fmt.Println("GhostDrop Configuration")
-	fmt.Println(strings.Repeat("=", 58))
-	fmt.Printf("Host            : %s\n", opts.Host)
-	fmt.Printf("Port            : %d\n", opts.Port)
-	fmt.Printf("Upload Dir      : %s\n", opts.SaveDir)
-	fmt.Printf("TLS Enabled     : %v\n", opts.EnableTLS)
-	fmt.Printf("mDNS Enabled    : %v\n", opts.EnableMDNS)
-	fmt.Printf("P2P Enabled     : %v\n", opts.EnableP2P)
-	fmt.Printf("Zstd Enabled    : %v\n", opts.EnableZstd)
-	fmt.Printf("Rate Limit MB/s : %d\n", opts.RateLimitMB)
-	fmt.Println("\nTip: use flags to change values, e.g.")
-	fmt.Println("./ghostdrop --cli --host 0.0.0.0 --port 9000 --limit-mbps 50")
+	fmt.Println("\n" + ansiCyan + "┌────────────────────────────────────────────────────────┐" + ansiReset)
+	fmt.Println(ansiCyan + "│                  Runtime Configuration                 │" + ansiReset)
+	fmt.Println(ansiCyan + "└────────────────────────────────────────────────────────┘" + ansiReset)
+	fmt.Printf("%sHost%s            : %s\n", ansiGray, ansiReset, opts.Host)
+	fmt.Printf("%sPort%s            : %d\n", ansiGray, ansiReset, opts.Port)
+	fmt.Printf("%sUpload Dir%s      : %s\n", ansiGray, ansiReset, opts.SaveDir)
+	fmt.Printf("%sTLS Enabled%s     : %v\n", ansiGray, ansiReset, opts.EnableTLS)
+	if strings.TrimSpace(opts.AccessPIN) != "" {
+		fmt.Printf("%sReceiver PIN%s    : enabled\n", ansiGray, ansiReset)
+	} else {
+		fmt.Printf("%sReceiver PIN%s    : disabled\n", ansiGray, ansiReset)
+	}
+	fmt.Printf("%smDNS Enabled%s    : %v\n", ansiGray, ansiReset, opts.EnableMDNS)
+	fmt.Printf("%sP2P Enabled%s     : %v\n", ansiGray, ansiReset, opts.EnableP2P)
+	fmt.Printf("%sZstd Enabled%s    : %v\n", ansiGray, ansiReset, opts.EnableZstd)
+	fmt.Printf("%sRate Limit MB/s%s : %d\n", ansiGray, ansiReset, opts.RateLimitMB)
+	fmt.Println("\n" + ansiBlue + "Tip:" + ansiReset + " ./ghostdrop --cli --host 0.0.0.0 --port 9000 --limit-mbps 50")
 	waitEnter(reader)
 }
 
 func displayHelp(reader *bufio.Reader) {
-	fmt.Println("\n" + strings.Repeat("=", 70))
-	fmt.Println("GhostDrop Help")
-	fmt.Println(strings.Repeat("=", 70))
-	fmt.Println("1 -> Start server on LAN")
-	fmt.Println("2 -> Start TUI mode with QR")
-	fmt.Println("3 -> Start server + Cloudflare tunnel")
-	fmt.Println("4 -> Start TUI + Cloudflare tunnel")
-	fmt.Println("5 -> Show current settings")
-	fmt.Println("6 -> Show this help")
-	fmt.Println("q -> Exit")
-	fmt.Println("\nCommon flags:")
-	fmt.Println("--host, --port, --tls, --limit-mbps, --cloudflare, --tui")
+	fmt.Println("\n" + ansiCyan + "┌────────────────────────────────────────────────────────┐" + ansiReset)
+	fmt.Println(ansiCyan + "│                      GhostDrop Help                    │" + ansiReset)
+	fmt.Println(ansiCyan + "└────────────────────────────────────────────────────────┘" + ansiReset)
+	fmt.Println("  1  Start server on LAN")
+	fmt.Println("  2  Start TUI mode with QR")
+	fmt.Println("  3  Start server + Cloudflare tunnel")
+	fmt.Println("  4  Start TUI + Cloudflare tunnel")
+	fmt.Println("  5  Show current settings")
+	fmt.Println("  6  Show this help")
+	fmt.Println("  q  Exit")
+	fmt.Println("\n" + ansiBlue + "Common flags:" + ansiReset)
+	fmt.Println("  --host, --port, --tls, --pin, --limit-mbps, --cloudflare, --tui")
 	waitEnter(reader)
 }
 
 func renderMenu() {
-	cyan := "\033[36m"
-	gray := "\033[90m"
-	reset := "\033[0m"
-
-	fmt.Println(cyan + "╔══════════════════════════════════════════════════════╗" + reset)
-	fmt.Println(cyan + "║                      GHOSTDROP                       ║" + reset)
-	fmt.Println(cyan + "╚══════════════════════════════════════════════════════╝" + reset)
-	fmt.Println(gray + "Simple File Transfer Menu" + reset)
+	fmt.Print("\033[2J\033[H")
+	fmt.Println(ansiCyan + "┏━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┓" + ansiReset)
+	fmt.Println(ansiCyan + "┃                      GHOSTDROP                       ┃" + ansiReset)
+	fmt.Println(ansiCyan + "┗━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━┛" + ansiReset)
+	fmt.Println(ansiGray + "Fast transfer menu" + ansiReset)
 	fmt.Println()
-	fmt.Println("[1] Server Mode")
-	fmt.Println("    Run local transfer server")
-	fmt.Println("[2] TUI Mode")
-	fmt.Println("    Run terminal UI with QR code")
-	fmt.Println("[3] Server + Cloudflare")
-	fmt.Println("    Run server and generate public link")
-	fmt.Println("[4] TUI + Cloudflare")
-	fmt.Println("    Run TUI and generate public link")
-	fmt.Println("[5] Configure Settings")
-	fmt.Println("    Show current runtime settings")
-	fmt.Println("[6] Help")
-	fmt.Println("    Show quick help")
-	fmt.Println("[q] Exit")
+	fmt.Println(ansiBold + "  [1]" + ansiReset + " Server Mode")
+	fmt.Println("      Run local transfer server")
+	fmt.Println(ansiBold + "  [2]" + ansiReset + " TUI Mode")
+	fmt.Println("      Run terminal dashboard with QR")
+	fmt.Println(ansiBold + "  [3]" + ansiReset + " Server + Cloudflare")
+	fmt.Println("      Run server and generate public link")
+	fmt.Println(ansiBold + "  [4]" + ansiReset + " TUI + Cloudflare")
+	fmt.Println("      Run dashboard and generate public link")
+	fmt.Println(ansiBold + "  [5]" + ansiReset + " Configure Settings")
+	fmt.Println("      Show current runtime settings")
+	fmt.Println(ansiBold + "  [6]" + ansiReset + " Help")
+	fmt.Println("      Show quick help")
+	fmt.Println(ansiBold + "  [q]" + ansiReset + " Exit")
 	fmt.Println()
 }
 func waitEnter(reader *bufio.Reader) {

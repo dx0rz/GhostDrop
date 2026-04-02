@@ -37,10 +37,24 @@ type Server struct {
 	clipboard *clipboardHub
 	chunksMu  sync.Mutex
 	chunks    map[string]*chunkState
+	historyMu sync.RWMutex
+	history   []transferHistoryEntry
+	sharesMu  sync.RWMutex
+	shares    []shareEntry
 	devicesMu sync.RWMutex
 	devices   []network.Device
 	p2p       *p2p.Manager
 	rateLimit atomic.Int64
+}
+
+type transferHistoryEntry struct {
+	Name      string `json:"name"`
+	Size      int64  `json:"size"`
+	Path      string `json:"path"`
+	SHA256    string `json:"sha256"`
+	Duration  string `json:"duration"`
+	Status    string `json:"status"`
+	CreatedAt string `json:"created_at"`
 }
 
 type UploadedFile struct {
@@ -51,6 +65,16 @@ type UploadedFile struct {
 	Duration string `json:"duration"`
 }
 
+type shareEntry struct {
+	Token     string `json:"token"`
+	Name      string `json:"name"`
+	Path      string `json:"path"`
+	Size      int64  `json:"size"`
+	CreatedAt string `json:"created_at"`
+	ExpiresAt string `json:"expires_at"`
+	Revoked   bool   `json:"revoked"`
+}
+
 type chunkState struct {
 	UploadID   string    `json:"upload_id"`
 	FileName   string    `json:"file_name"`
@@ -58,6 +82,7 @@ type chunkState struct {
 	TempPath   string    `json:"temp_path"`
 	Offset     int64     `json:"offset"`
 	SHA256     string    `json:"sha256"`
+	StartedAt  time.Time `json:"started_at"`
 	UpdatedAt  time.Time `json:"updated_at"`
 }
 
@@ -113,7 +138,13 @@ func (s *Server) Start(ctx context.Context) error {
 	mux.HandleFunc("/api/limit", s.handleLimit)
 	mux.HandleFunc("/api/p2p/offer", s.handleP2POffer)
 	mux.HandleFunc("/api/ping", s.handlePing)
+	mux.HandleFunc("/api/history", s.handleHistory)
+	mux.HandleFunc("/api/share", s.handleShare)
+	mux.HandleFunc("/s/", s.handleShareToken)
 	mux.Handle("/share/", s.shareHandler())
+
+	_ = s.loadHistory()
+	_ = s.loadShares()
 
 	s.httpSrv = &http.Server{
 		Addr:              fmt.Sprintf("%s:%d", s.opts.Host, s.opts.Port),
@@ -220,6 +251,7 @@ func (s *Server) handleUpload(w http.ResponseWriter, r *http.Request) {
 		}
 
 		results = append(results, res)
+		s.recordUploadedHistory(res, "completed")
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -256,6 +288,7 @@ func (s *Server) handleUploadStart(w http.ResponseWriter, r *http.Request) {
 	tmp := absTarget + ".part"
 
 	state := &chunkState{UploadID: uploadID, FileName: name, TargetPath: absTarget, TempPath: tmp, Offset: 0, UpdatedAt: time.Now()}
+	state.StartedAt = time.Now()
 	if st, err := os.Stat(tmp); err == nil {
 		state.Offset = st.Size()
 	}
@@ -313,6 +346,10 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if bytesWritten == 0 {
+		http.Error(w, "empty chunk received; upload did not progress", http.StatusBadRequest)
+		return
+	}
 
 	state.Offset += bytesWritten
 	if sha != "" {
@@ -364,6 +401,21 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
+
+	fileInfo, statErr := os.Stat(state.TargetPath)
+	fileSize := int64(0)
+	if statErr == nil {
+		fileSize = fileInfo.Size()
+	}
+	s.recordHistory(transferHistoryEntry{
+		Name:      state.FileName,
+		Size:      fileSize,
+		Path:      state.TargetPath,
+		SHA256:    hash,
+		Duration:  time.Since(state.StartedAt).Round(time.Millisecond).String(),
+		Status:    "completed",
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
 
 	s.chunksMu.Lock()
 	delete(s.chunks, uploadID)
@@ -422,6 +474,7 @@ func (s *Server) handleVoiceMemo(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	s.recordUploadedHistory(res, "completed")
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(res)
 }
@@ -570,6 +623,157 @@ func (s *Server) handleP2POffer(w http.ResponseWriter, r *http.Request) {
 	_ = json.NewEncoder(w).Encode(answer)
 }
 
+func (s *Server) handleHistory(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorized(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	if r.Method == http.MethodDelete {
+		s.clearHistory()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "cleared"})
+		return
+	}
+	if r.Method != http.MethodGet {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	limit := 0
+	if q := strings.TrimSpace(r.URL.Query().Get("limit")); q != "" {
+		_, _ = fmt.Sscan(q, &limit)
+		if limit < 0 {
+			limit = 0
+		}
+	}
+	s.historyMu.RLock()
+	history := make([]transferHistoryEntry, len(s.history))
+	copy(history, s.history)
+	s.historyMu.RUnlock()
+	if limit > 0 && limit < len(history) {
+		history = history[:limit]
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"history": history})
+}
+
+func (s *Server) handleShare(w http.ResponseWriter, r *http.Request) {
+	if !s.isAuthorized(r) {
+		http.Error(w, "forbidden", http.StatusForbidden)
+		return
+	}
+	s.cleanupExpiredShares()
+
+	if r.Method == http.MethodGet {
+		s.sharesMu.RLock()
+		shares := make([]shareEntry, 0, len(s.shares))
+		for _, sh := range s.shares {
+			if !sh.Revoked {
+				shares = append(shares, sh)
+			}
+		}
+		s.sharesMu.RUnlock()
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]any{"shares": shares})
+		return
+	}
+
+	if r.Method == http.MethodDelete {
+		token := strings.TrimSpace(r.URL.Query().Get("share_token"))
+		if token == "" {
+			token = strings.TrimSpace(r.URL.Query().Get("token"))
+		}
+		if token == "" {
+			http.Error(w, "token required", http.StatusBadRequest)
+			return
+		}
+		if !s.revokeShare(token) {
+			http.Error(w, "share token not found", http.StatusNotFound)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(map[string]string{"status": "revoked"})
+		return
+	}
+
+	if r.Method != http.MethodPost {
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+
+	var body struct {
+		Path       string `json:"path"`
+		TTLMinutes int    `json:"ttl_minutes"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		http.Error(w, "invalid json", http.StatusBadRequest)
+		return
+	}
+	absPath, ok := s.isPathShareAllowed(body.Path)
+	if !ok {
+		http.Error(w, "path is outside allowed directories", http.StatusBadRequest)
+		return
+	}
+	if body.TTLMinutes <= 0 {
+		body.TTLMinutes = 60
+	}
+	if body.TTLMinutes > 24*7 {
+		body.TTLMinutes = 24 * 7
+	}
+
+	st, err := os.Stat(absPath)
+	if err != nil || st.IsDir() {
+		http.Error(w, "file not found", http.StatusNotFound)
+		return
+	}
+	token, err := security.NewToken(18)
+	if err != nil {
+		http.Error(w, "failed to create share token", http.StatusInternalServerError)
+		return
+	}
+	now := time.Now().UTC()
+	expires := now.Add(time.Duration(body.TTLMinutes) * time.Minute)
+	entry := shareEntry{
+		Token:     token,
+		Name:      filepath.Base(absPath),
+		Path:      absPath,
+		Size:      st.Size(),
+		CreatedAt: now.Format(time.RFC3339),
+		ExpiresAt: expires.Format(time.RFC3339),
+		Revoked:   false,
+	}
+	s.sharesMu.Lock()
+	s.shares = append([]shareEntry{entry}, s.shares...)
+	if len(s.shares) > 300 {
+		s.shares = s.shares[:300]
+	}
+	s.sharesMu.Unlock()
+	s.saveShares()
+
+	scheme := "http"
+	if s.opts.EnableTLS {
+		scheme = "https"
+	}
+	url := fmt.Sprintf("%s://%s:%d/s/%s", scheme, hostForURL(s.opts.Host), s.opts.Port, token)
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(map[string]any{"share": entry, "url": url})
+}
+
+func (s *Server) handleShareToken(w http.ResponseWriter, r *http.Request) {
+	token := strings.TrimPrefix(r.URL.Path, "/s/")
+	token = strings.TrimSpace(strings.Split(token, "/")[0])
+	if token == "" {
+		http.NotFound(w, r)
+		return
+	}
+	entry, ok := s.findValidShare(token)
+	if !ok {
+		http.Error(w, "link invalid or expired", http.StatusGone)
+		return
+	}
+	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", entry.Name))
+	http.ServeFile(w, r, entry.Path)
+}
+
 func (s *Server) publishAndDiscover(ctx context.Context) {
 	name := "GhostDrop-" + hostForURL(s.opts.Host)
 	txt := []string{"v=1", fmt.Sprintf("port=%d", s.opts.Port)}
@@ -599,6 +803,12 @@ func (s *Server) publishAndDiscover(ctx context.Context) {
 }
 
 func (s *Server) isAuthorized(r *http.Request) bool {
+	if strings.TrimSpace(s.opts.AccessPIN) != "" {
+		if pinFromRequest(r) != s.opts.AccessPIN {
+			return false
+		}
+	}
+
 	token := tokenFromRequest(r)
 
 	if s.opts.AccessToken != "" {
@@ -610,6 +820,14 @@ func (s *Server) isAuthorized(r *http.Request) bool {
 	}
 
 	return s.sessions.ValidateSessionToken(token)
+}
+
+func pinFromRequest(r *http.Request) string {
+	pin := r.URL.Query().Get("pin")
+	if pin == "" {
+		pin = r.Header.Get("X-GhostDrop-PIN")
+	}
+	return strings.TrimSpace(pin)
 }
 
 func (s *Server) streamPartToDisk(part interface {
@@ -713,6 +931,174 @@ func (s *Server) getChunkState(uploadID string) *chunkState {
 	s.chunksMu.Lock()
 	defer s.chunksMu.Unlock()
 	return s.chunks[uploadID]
+}
+
+func (s *Server) historyFilePath() string {
+	return filepath.Join(s.opts.SaveDir, ".ghostdrop_history.json")
+}
+
+func (s *Server) loadHistory() error {
+	data, err := os.ReadFile(s.historyFilePath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var history []transferHistoryEntry
+	if err := json.Unmarshal(data, &history); err != nil {
+		return err
+	}
+	s.historyMu.Lock()
+	s.history = history
+	s.historyMu.Unlock()
+	return nil
+}
+
+func (s *Server) saveHistory() {
+	s.historyMu.RLock()
+	data, err := json.Marshal(s.history)
+	s.historyMu.RUnlock()
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(s.historyFilePath(), data, 0600)
+}
+
+func (s *Server) recordHistory(entry transferHistoryEntry) {
+	s.historyMu.Lock()
+	s.history = append([]transferHistoryEntry{entry}, s.history...)
+	if len(s.history) > 200 {
+		s.history = s.history[:200]
+	}
+	s.historyMu.Unlock()
+	s.saveHistory()
+}
+
+func (s *Server) clearHistory() {
+	s.historyMu.Lock()
+	s.history = nil
+	s.historyMu.Unlock()
+	s.saveHistory()
+}
+
+func (s *Server) recordUploadedHistory(res UploadedFile, status string) {
+	s.recordHistory(transferHistoryEntry{
+		Name:      res.Name,
+		Size:      res.Size,
+		Path:      res.Path,
+		SHA256:    res.SHA256,
+		Duration:  res.Duration,
+		Status:    status,
+		CreatedAt: time.Now().UTC().Format(time.RFC3339),
+	})
+}
+
+func (s *Server) sharesFilePath() string {
+	return filepath.Join(s.opts.SaveDir, ".ghostdrop_shares.json")
+}
+
+func (s *Server) loadShares() error {
+	data, err := os.ReadFile(s.sharesFilePath())
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return err
+	}
+	var shares []shareEntry
+	if err := json.Unmarshal(data, &shares); err != nil {
+		return err
+	}
+	s.sharesMu.Lock()
+	s.shares = shares
+	s.sharesMu.Unlock()
+	return nil
+}
+
+func (s *Server) saveShares() {
+	s.sharesMu.RLock()
+	data, err := json.Marshal(s.shares)
+	s.sharesMu.RUnlock()
+	if err != nil {
+		return
+	}
+	_ = os.WriteFile(s.sharesFilePath(), data, 0600)
+}
+
+func (s *Server) revokeShare(token string) bool {
+	s.sharesMu.Lock()
+	defer s.sharesMu.Unlock()
+	for i := range s.shares {
+		if s.shares[i].Token == token && !s.shares[i].Revoked {
+			s.shares[i].Revoked = true
+			go s.saveShares()
+			return true
+		}
+	}
+	return false
+}
+
+func (s *Server) cleanupExpiredShares() {
+	now := time.Now().UTC()
+	changed := false
+	s.sharesMu.Lock()
+	for i := range s.shares {
+		if s.shares[i].Revoked {
+			continue
+		}
+		exp, err := time.Parse(time.RFC3339, s.shares[i].ExpiresAt)
+		if err != nil || now.After(exp) {
+			s.shares[i].Revoked = true
+			changed = true
+		}
+	}
+	s.sharesMu.Unlock()
+	if changed {
+		s.saveShares()
+	}
+}
+
+func (s *Server) findValidShare(token string) (shareEntry, bool) {
+	s.cleanupExpiredShares()
+	now := time.Now().UTC()
+	s.sharesMu.RLock()
+	defer s.sharesMu.RUnlock()
+	for _, sh := range s.shares {
+		if sh.Token != token || sh.Revoked {
+			continue
+		}
+		exp, err := time.Parse(time.RFC3339, sh.ExpiresAt)
+		if err != nil || now.After(exp) {
+			return shareEntry{}, false
+		}
+		if _, err := os.Stat(sh.Path); err != nil {
+			return shareEntry{}, false
+		}
+		return sh, true
+	}
+	return shareEntry{}, false
+}
+
+func (s *Server) isPathShareAllowed(path string) (string, bool) {
+	abs, err := filepath.Abs(strings.TrimSpace(path))
+	if err != nil || abs == "" {
+		return "", false
+	}
+	allowedRoots := []string{s.opts.SaveDir, s.opts.ShareDir}
+	for _, root := range allowedRoots {
+		if strings.TrimSpace(root) == "" {
+			continue
+		}
+		absRoot, err := filepath.Abs(root)
+		if err != nil {
+			continue
+		}
+		if abs == absRoot || strings.HasPrefix(abs, absRoot+string(filepath.Separator)) {
+			return abs, true
+		}
+	}
+	return "", false
 }
 
 func appendToChunk(path string, body io.Reader, compression string, rateLimitMB int) (int64, string, error) {

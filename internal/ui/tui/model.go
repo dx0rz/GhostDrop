@@ -77,7 +77,7 @@ func Run(opts config.Options) error {
 		if !network.IsCloudflareAvailable() {
 			return fmt.Errorf("cloudflare mode requested but cloudflared is unavailable\n%s", network.InstallCloudflarePrompt())
 		} else {
-			if tunnel, err := network.StartQuickTunnel(ctx, opts.Port); err == nil {
+			if tunnel, err := network.StartQuickTunnel(ctx, opts.Port, opts.EnableTLS); err == nil {
 				m.tunnel = tunnel
 				m.tunnelURL = tunnel.PublicURL()
 				fmt.Fprintf(os.Stderr, "✓ Cloudflare tunnel started: %s\n", m.tunnelURL)
@@ -90,7 +90,7 @@ func Run(opts config.Options) error {
 		}
 	}
 
-	m.qrASCII = renderQRCodeASCII(m.qrURL, 80)
+	m.qrASCII = renderQRCodeASCII(m.qrURL, 80, 28)
 
 	p := tea.NewProgram(m, tea.WithAltScreen())
 	return p.Start()
@@ -123,7 +123,7 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.width = v.Width
 		m.height = v.Height
-		m.qrASCII = renderQRCodeASCII(m.qrURL, v.Width)
+		m.qrASCII = renderQRCodeASCII(m.qrURL, v.Width, v.Height)
 	case devicesMsg:
 		m.devices = v.devices
 	}
@@ -131,126 +131,123 @@ func (m model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m model) View() string {
-	// Ghost-themed colors
-	ghostBlack := lipgloss.Color("16")     // Deep black
-	ghostCyan := lipgloss.Color("51")      // Bright cyan #00ffff
-	ghostWhite := lipgloss.Color("231")    // Bright white
-	ghostGray := lipgloss.Color("238")     // Dark gray
-	ghostRed := lipgloss.Color("196")      // Error red
-	ghostPurple := lipgloss.Color("135")   // Purple accent
+	fg := lipgloss.Color("255")
+	muted := lipgloss.Color("245")
+	accent := lipgloss.Color("39")
+	accentSoft := lipgloss.Color("111")
+	errColor := lipgloss.Color("203")
 
-	// Compact header to avoid clipping in narrow terminals
-	headerText := "GHOSTDROP TERMINAL"
-	if m.tunnelURL != "" {
-		headerText = "GHOSTDROP TERMINAL | CLOUDFLARE MODE"
+	viewWidth := m.width
+	if viewWidth <= 0 {
+		viewWidth = 100
 	}
-	header := lipgloss.NewStyle().
-		Bold(true).
-		Foreground(ghostCyan).
-		Render(headerText)
-
-	// Status panel
-	statusStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ghostCyan).
-		Padding(1, 2).
-		Background(ghostBlack)
-
-	status := "🟢 ONLINE"
-	uptime := fmt.Sprintf("├─ Uptime: %s", time.Since(m.startedAt).Round(time.Second))
-	portLine := fmt.Sprintf("├─ Port: %d", m.extractPort())
-	exitCmd := "└─ Press [q] to quit"
-
-	statusContent := lipgloss.NewStyle().Foreground(ghostCyan).Render(status) + "\n" +
-		lipgloss.NewStyle().Foreground(ghostGray).Render(uptime) + "\n" +
-		lipgloss.NewStyle().Foreground(ghostGray).Render(portLine) + "\n" +
-		lipgloss.NewStyle().Foreground(ghostPurple).Render(exitCmd)
-
-	statusPanel := statusStyle.Render(statusContent)
-
-	// Receiver URLs panel
-	urlsStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ghostCyan).
-		Padding(1, 2).
-		Background(ghostBlack)
-
-	urlsContent := strings.Builder{}
-	urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostCyan).Bold(true).Render("📡 Receiver Links") + "\n\n")
-
-	if m.tunnelURL != "" {
-		urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostCyan).Italic(true).Render("Public (Cloudflare):") + "\n")
-		urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostCyan).Bold(true).Render("  🌍 " + m.tunnelURL) + "\n")
-	} else {
-		urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostGray).Italic(true).Render("Local Network:") + "\n")
-		for i, u := range m.urls {
-			displayURL := fmt.Sprintf("  [%d] %s", i+1, u)
-			urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostWhite).Render(displayURL) + "\n")
-		}
-
-		if m.oneTime != "" {
-			urlsContent.WriteString("\n" + lipgloss.NewStyle().Foreground(ghostPurple).Render("🔐 One-time Link (30m)") + "\n")
-			urlsContent.WriteString(lipgloss.NewStyle().Foreground(ghostWhite).Render("  "+m.oneTime) + "\n")
-		}
+	if viewWidth < 48 {
+		viewWidth = 48
 	}
 
-	urlsPanel := urlsStyle.Render(urlsContent.String())
+	primaryURL := m.qrURL
+	if primaryURL == "" && len(m.urls) > 0 {
+		primaryURL = m.urls[0]
+	}
+	mode := "LAN"
+	if m.tunnelURL != "" {
+		mode = "Cloudflare"
+	}
 
-	// QR Code panel
-	qrStyle := lipgloss.NewStyle().
+	header := lipgloss.NewStyle().Foreground(accent).Bold(true).Render("GHOSTDROP RECEIVER")
+	headerSub := lipgloss.NewStyle().Foreground(muted).Render("Live transfer dashboard | press q to quit")
+
+	modeBadgeColor := accent
+	if mode == "Cloudflare" {
+		modeBadgeColor = lipgloss.Color("214")
+	}
+	modeBadge := lipgloss.NewStyle().
+		Foreground(modeBadgeColor).
 		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ghostCyan).
+		BorderForeground(modeBadgeColor).
 		Padding(0, 1).
-		Background(ghostBlack)
+		Render("MODE " + strings.ToUpper(mode))
 
-	qrCode := strings.Builder{}
-	qrCode.WriteString(lipgloss.NewStyle().Foreground(ghostCyan).Bold(true).Render("📱 Scan QR Code") + "\n\n")
-	qrCode.WriteString(lipgloss.NewStyle().Foreground(ghostWhite).Render(m.qrASCII))
-	qrPanel := qrStyle.Render(qrCode.String())
-
-	// Device map panel
-	deviceStyle := lipgloss.NewStyle().
-		Border(lipgloss.RoundedBorder()).
-		BorderForeground(ghostCyan).
-		Padding(1, 2).
-		Background(ghostBlack)
-
-	devicesContent := strings.Builder{}
-	devicesContent.WriteString(lipgloss.NewStyle().Foreground(ghostCyan).Bold(true).Render("🔗 Connected Devices") + "\n\n")
-	if len(m.devices) == 0 {
-		devicesContent.WriteString(lipgloss.NewStyle().Foreground(ghostGray).Italic(true).Render("  Scanning for peers on LAN..."))
-	} else {
-		for i, d := range m.devices {
-			marker := "├─ "
-			if i == len(m.devices)-1 {
-				marker = "└─ "
-			}
-			devLine := fmt.Sprintf("%s%s [%s:%d]", marker, d.Name, d.Addr, d.Port)
-			devicesContent.WriteString(lipgloss.NewStyle().Foreground(ghostWhite).Render(devLine) + "\n")
-		}
-	}
-	devicesPanel := deviceStyle.Render(devicesContent.String())
-
-	// Error handling
-	errLine := ""
-	if m.err != nil {
-		errLine = lipgloss.NewStyle().Foreground(ghostRed).Bold(true).Render("⚠️  Error: " + m.err.Error()) + "\n"
-	}
-
-	// Layout assembly
-	mainBody := lipgloss.JoinVertical(lipgloss.Left,
-		statusPanel,
-		"",
-		urlsPanel,
-		"",
-		qrPanel,
-		"",
-		devicesPanel,
-		"",
-		lipgloss.NewStyle().Foreground(ghostGray).Italic(true).Render("━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━"),
+	statusLine := lipgloss.JoinHorizontal(
+		lipgloss.Left,
+		modeBadge,
+		"  ",
+		lipgloss.NewStyle().Foreground(muted).Render("Uptime "+time.Since(m.startedAt).Round(time.Second).String()),
 	)
 
-	return header + "\n\n" + mainBody + "\n" + errLine
+	meta := strings.Builder{}
+	meta.WriteString(lipgloss.NewStyle().Foreground(accentSoft).Render("Primary Endpoint") + "\n")
+	meta.WriteString(lipgloss.NewStyle().Foreground(fg).Bold(true).Render(primaryURL) + "\n")
+	meta.WriteString("\n")
+	meta.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("Port: %d", m.extractPort())))
+
+	infoPanel := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accentSoft).
+		Padding(1, 2).
+		Render(meta.String())
+
+	qrBudgetHeight := m.height - 16
+	if qrBudgetHeight < 18 {
+		qrBudgetHeight = 18
+	}
+	compact := m.height > 0 && m.height < 34
+	if compact {
+		qrBudgetHeight = 14
+	}
+	qrText := renderQRCodeASCII(primaryURL, viewWidth-12, qrBudgetHeight)
+	qrPanel := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accent).
+		Padding(0, 1).
+		Render(
+			lipgloss.NewStyle().Foreground(accent).Bold(true).Render("SCAN QR TO OPEN") + "\n" +
+			lipgloss.NewStyle().Foreground(fg).Render(qrText),
+		)
+
+	devices := strings.Builder{}
+	devices.WriteString(lipgloss.NewStyle().Foreground(accent).Bold(true).Render("ACTIVE DEVICES") + "\n")
+	if len(m.devices) == 0 {
+		devices.WriteString(lipgloss.NewStyle().Foreground(muted).Render("Scanning local network..."))
+	} else {
+		maxDevices := len(m.devices)
+		if compact && maxDevices > 4 {
+			maxDevices = 4
+		}
+		if !compact && maxDevices > 8 {
+			maxDevices = 8
+		}
+		for i := 0; i < maxDevices; i++ {
+			d := m.devices[i]
+			devices.WriteString(lipgloss.NewStyle().Foreground(fg).Render(fmt.Sprintf("• %-18s %s:%d", d.Name, d.Addr, d.Port)) + "\n")
+		}
+		if len(m.devices) > maxDevices {
+			devices.WriteString(lipgloss.NewStyle().Foreground(muted).Render(fmt.Sprintf("+ %d more", len(m.devices)-maxDevices)))
+		}
+	}
+	devicesPanel := lipgloss.NewStyle().
+		Border(lipgloss.RoundedBorder()).
+		BorderForeground(accentSoft).
+		Padding(1, 2).
+		Render(strings.TrimRight(devices.String(), "\n"))
+
+	out := ""
+	if compact {
+		out = lipgloss.JoinVertical(lipgloss.Left, header, headerSub, statusLine, "", infoPanel, "", qrPanel)
+	} else {
+		if viewWidth >= 112 {
+			left := lipgloss.JoinVertical(lipgloss.Left, infoPanel, "", devicesPanel)
+			right := qrPanel
+			row := lipgloss.JoinHorizontal(lipgloss.Top, left, "  ", right)
+			out = lipgloss.JoinVertical(lipgloss.Left, header, headerSub, statusLine, "", row)
+		} else {
+			out = lipgloss.JoinVertical(lipgloss.Left, header, headerSub, statusLine, "", infoPanel, "", qrPanel, "", devicesPanel)
+		}
+	}
+	if m.err != nil {
+		out += "\n\n" + lipgloss.NewStyle().Foreground(errColor).Bold(true).Render("Error: "+m.err.Error())
+	}
+	return out
 }
 
 func (m model) extractPort() int {
@@ -298,7 +295,7 @@ func firstURL(urls []string) string {
 	return urls[0]
 }
 
-func renderQRCodeASCII(content string, terminalWidth int) string {
+func renderQRCodeASCII(content string, terminalWidth, terminalHeight int) string {
 	if strings.TrimSpace(content) == "" {
 		return "QR unavailable"
 	}
@@ -313,14 +310,22 @@ func renderQRCodeASCII(content string, terminalWidth int) string {
 
 	maxCols := 80
 	if terminalWidth > 0 {
-		maxCols = terminalWidth - 8
+		maxCols = terminalWidth - 6
 		if maxCols < 20 {
 			maxCols = 20
 		}
 	}
 
+	maxRows := 80
+	if terminalHeight > 0 {
+		maxRows = terminalHeight - 6
+		if maxRows < 20 {
+			maxRows = 20
+		}
+	}
+
 	step := 1
-	for len(bm)/step > maxCols {
+	for (len(bm)*2)/step > maxCols || len(bm)/step > maxRows {
 		step++
 	}
 
