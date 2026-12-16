@@ -9,7 +9,6 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"sync"
 	"time"
@@ -206,60 +205,6 @@ func checkCloudflareInstalled() error {
 // IsCloudflareAvailable checks if cloudflared is installed
 func IsCloudflareAvailable() bool {
 	return checkCloudflareInstalled() == nil
-}
-
-// EnsureCloudflaredInstalled verifies cloudflared and installs it to ~/.local/bin if missing.
-func EnsureCloudflaredInstalled() (bool, string) {
-	if IsCloudflareAvailable() {
-		return true, "cloudflared ready"
-	}
-
-	if runtime.GOOS != "linux" {
-		return false, "cloudflared missing (auto-install currently supported on Linux only)"
-	}
-
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return false, "cloudflared missing and cannot resolve home directory"
-	}
-
-	localBin := filepath.Join(home, ".local", "bin")
-	if err := os.MkdirAll(localBin, 0o755); err != nil {
-		return false, "failed creating ~/.local/bin for cloudflared"
-	}
-
-	target := filepath.Join(localBin, "cloudflared")
-	binaryName, ok := cloudflaredLinuxBinaryName(runtime.GOARCH)
-	if !ok {
-		return false, fmt.Sprintf("cloudflared auto-install unsupported architecture: %s", runtime.GOARCH)
-	}
-	url := fmt.Sprintf("https://github.com/cloudflare/cloudflared/releases/latest/download/%s", binaryName)
-
-	cmd := exec.Command("sh", "-c", fmt.Sprintf("curl -fsSL %q -o %q && chmod +x %q", url, target, target))
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return false, fmt.Sprintf("cloudflared auto-install failed: %v (%s)", err, string(out))
-	}
-
-	if err := checkCloudflareInstalled(); err != nil {
-		return false, "cloudflared download finished but binary is still unavailable"
-	}
-
-	return true, "installed cloudflared to ~/.local/bin"
-}
-
-func cloudflaredLinuxBinaryName(arch string) (string, bool) {
-	switch arch {
-	case "amd64":
-		return "cloudflared-linux-amd64", true
-	case "arm64":
-		return "cloudflared-linux-arm64", true
-	case "386":
-		return "cloudflared-linux-386", true
-	case "arm":
-		return "cloudflared-linux-arm", true
-	default:
-		return "", false
-	}
 }
 
 func cloudflaredBinaryPath() (string, error) {
