@@ -1,9 +1,6 @@
 package app
 
 import (
-	"errors"
-
-	"github.com/abdalla/GhostDrop/internal/bootstrap"
 	"github.com/abdalla/GhostDrop/internal/config"
 	"github.com/abdalla/GhostDrop/internal/ui/cli"
 	"github.com/abdalla/GhostDrop/internal/ui/gui"
@@ -12,7 +9,6 @@ import (
 
 func Run(args []string) error {
 	base := config.DefaultOptions()
-	bootstrap.Prepare(base)
 
 	if len(args) == 0 {
 		return interactive.Start(base)
@@ -26,15 +22,7 @@ func Run(args []string) error {
 		return gui.Launch(stripFlag(args, "--gui"), base)
 	}
 
-	if err := gui.Launch(args, base); err == nil {
-		return nil
-	}
-
-	if err := cli.Execute(args, base); err != nil {
-		return errors.New("failed to start in GUI and CLI modes")
-	}
-
-	return nil
+	return cli.Execute(args, base)
 }
 
 func hasFlag(args []string, flag string) bool {
