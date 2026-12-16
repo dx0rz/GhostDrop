@@ -3,7 +3,10 @@ package cli
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
 	"os/signal"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -55,10 +58,13 @@ func runServer(opts config.Options) error {
 	defer stop()
 
 	oneTime, _ := srv.CreateOneTimeLink(30 * time.Minute)
-	
+
 	// Start Cloudflare tunnel if enabled
 	var tunnel *network.CloudflareTunnel
 	if opts.EnableCloudflare {
+		if len(strings.TrimSpace(opts.AccessToken)) < 24 {
+			return fmt.Errorf("public tunnel requires a random --token of at least 24 characters; do not reuse a password")
+		}
 		if !network.IsCloudflareAvailable() {
 			return fmt.Errorf("cloudflare mode requested but cloudflared is not available\n%s", network.InstallCloudflarePrompt())
 		} else {
@@ -71,7 +77,7 @@ func runServer(opts config.Options) error {
 			}
 		}
 	}
-	
+
 	printEndpoints(opts, oneTime, tunnel)
 
 	err := srv.Start(ctx)
@@ -100,24 +106,37 @@ func printEndpoints(opts config.Options, oneTime string, tunnel *network.Cloudfl
 	fmt.Println("\n" + strings.Repeat("═", 68))
 	fmt.Println("  GHOSTDROP :: RECEIVER ONLINE")
 	fmt.Println(strings.Repeat("═", 68))
-	
+
 	if tunnel != nil && tunnel.PublicURL() != "" {
 		fmt.Println("\n  Public URL (Cloudflare Tunnel)")
-		fmt.Printf("    - %s\n", tunnel.PublicURL())
+		fmt.Printf("    - %s/?token=%s\n", tunnel.PublicURL(), url.QueryEscape(opts.AccessToken))
 	} else {
 		fmt.Println("\n  Local Network URLs")
-		ips := network.LocalIPv4()
+		ips := []string{opts.Host}
+		if opts.Host == "" || opts.Host == "0.0.0.0" || opts.Host == "::" {
+			ips = network.LocalIPv4()
+		}
 		if len(ips) == 0 {
 			fmt.Printf("    - %s://localhost:%d\n", scheme, opts.Port)
 		} else {
 			for _, ip := range ips {
-				fmt.Printf("    - %s://%s:%d\n", scheme, ip, opts.Port)
+				line := fmt.Sprintf("%s://%s", scheme, net.JoinHostPort(ip, strconv.Itoa(opts.Port)))
+				if opts.AccessToken != "" {
+					line += "/?token=" + url.QueryEscape(opts.AccessToken)
+				}
+				fmt.Printf("    - %s\n", line)
 			}
 		}
 	}
 
 	if oneTime != "" && (tunnel == nil || tunnel.PublicURL() == "") {
-		fmt.Println("\n  One-Time Link (30 minutes)")
+		fmt.Println("\n  Temporary link (30 minutes; can be revoked)")
+		if endpoint, err := url.Parse(oneTime); err == nil && (opts.Host == "0.0.0.0" || opts.Host == "") {
+			if ips := network.LocalIPv4(); len(ips) > 0 {
+				endpoint.Host = net.JoinHostPort(ips[0], strconv.Itoa(opts.Port))
+				oneTime = endpoint.String()
+			}
+		}
 		fmt.Printf("    - %s\n", oneTime)
 	}
 
