@@ -1010,7 +1010,7 @@
           status.textContent = `Status: uploading ${file.name}...`;
           try {
             await uploadResumable(file, i + 1, list.length, queueId);
-            appendLog(`${file.name} | complete | SHA-256 verified on receiver`);
+            appendLog(`${file.name} | complete | SHA-256 calculated on receiver`);
             status.textContent = `Status: upload complete (${file.name})`;
             markQueueDone(queueId);
             pushNotification(`Upload complete: ${file.name}`, "success");
@@ -1050,18 +1050,34 @@
         pauseUploadBtn.textContent = "Pause";
         progressWrap.hidden = false;
 
-        const q = token
-          ? `?token=${encodeURIComponent(token)}&filename=${encodeURIComponent(file.name)}`
-          : `?filename=${encodeURIComponent(file.name)}`;
-        const startRes = await apiFetch(`/api/upload/start${q}`, {
-          method: "POST",
-          signal: controller.signal,
-        });
-        const startJson = await startRes.json();
-        if (!startRes.ok) throw new Error("start failed");
-
-        const uploadId = startJson.upload_id;
-        let offset = Number(startJson.offset ?? 0);
+        const meta = queueMeta.get(queueId);
+        let uploadId = meta?.uploadId;
+        let offset = 0;
+        if (uploadId) {
+          const params = new URLSearchParams({upload_id: uploadId});
+          if (token) params.set("token", token);
+          const saved = await apiFetch(`/api/upload/status?${params}`, {signal: controller.signal});
+          if (saved.ok) {
+            offset = Number((await saved.json()).offset);
+            if (!Number.isSafeInteger(offset) || offset < 0 || offset > file.size) throw new Error("Invalid resume offset");
+            if (offset) appendLog(`Resuming ${file.name} at ${formatBytes(offset)}`);
+          } else if (saved.status === 404) {
+            uploadId = null;
+          } else {
+            throw new Error("Could not check saved upload. Check the connection or access settings and retry.");
+          }
+        }
+        if (!uploadId) {
+          const params = new URLSearchParams({filename: file.name});
+          if (token) params.set("token", token);
+          const startRes = await apiFetch(`/api/upload/start?${params}`, {method: "POST", signal: controller.signal});
+          if (startRes.status === 403) throw new Error("Access denied. Check the link or receiver PIN.");
+          if (!startRes.ok) throw new Error("Could not start the upload.");
+          const startJson = await startRes.json();
+          uploadId = startJson.upload_id;
+          offset = Number(startJson.offset ?? 0);
+          if (meta) meta.uploadId = uploadId;
+        }
         // Smaller chunk size through Cloudflare makes progress steadier on unstable links.
         const isCloudflare = location.host.includes("trycloudflare.com");
         const CHUNK = isCloudflare ? 2 * 1024 * 1024 : 8 * 1024 * 1024;
@@ -1088,8 +1104,16 @@
             file.size,
             controller.signal,
           );
-          if (!chunkRes.ok)
-            throw new Error("chunk upload failed at offset " + offset);
+          if (chunkRes.status === 409) {
+            const statusQ = new URLSearchParams({upload_id: uploadId});
+            if (token) statusQ.set("token", token);
+            const serverStatus = await apiFetch(`/api/upload/status?${statusQ}`, {signal: controller.signal});
+            if (serverStatus.ok && Number((await serverStatus.json()).offset) === next) {
+              offset = next;
+              continue;
+            }
+          }
+          if (!chunkRes.ok) throw new Error("Chunk upload failed at offset " + offset);
           const chunkJson = await chunkRes.json();
           offset = Number(chunkJson.offset ?? next);
           if (!Number.isFinite(offset) || offset <= prevOffset) {
@@ -1130,6 +1154,7 @@
         appendLog(
           `${file.name} | SHA256 ${String(out.sha256 || "").slice(0, 16)}...`,
         );
+        if (meta) delete meta.uploadId;
         cancelUploadBtn.disabled = true;
         pauseUploadBtn.disabled = true;
         activeUpload = null;
@@ -1207,7 +1232,7 @@
         item.dataset.id = id;
         item.innerHTML = `
           <div class="queue-head">
-            <span class="queue-name" title="${file.name}">${index}/${totalFiles} ${file.name}</span>
+            <span class="queue-name" title="${escapeHTML(file.name)}">${index}/${totalFiles} ${escapeHTML(file.name)}</span>
             <span class="queue-state">queued</span>
           </div>
           <div class="queue-meta">0% • 0 B / ${formatBytes(file.size)}</div>
@@ -1425,6 +1450,7 @@
           await uploadResumable(meta.file, meta.index, meta.totalFiles, id);
           markQueueDone(id);
           appendLog(`Retry succeeded: ${meta.file.name}`);
+          pushNotification(`Upload complete: ${meta.file.name}`, "success");
           status.textContent = `Status: upload complete (${meta.file.name})`;
           loadHistory();
         } catch (err) {
