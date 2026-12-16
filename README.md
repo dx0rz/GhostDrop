@@ -1,185 +1,35 @@
 # GhostDrop
 
-GhostDrop is a high-performance LAN/P2P file transfer tool built with Go.
-It supports CLI, TUI, and GUI workflows, resumable uploads, QR sharing, and optional public sharing with Cloudflare Tunnel.
+GhostDrop is a Go file receiver for two devices on the same network. Start it on the device that should receive the file. Open its receiver link on the other device, choose or drop files, and watch the transfer progress. The files are written directly to the receiving device. There is no account or cloud storage in the normal LAN workflow.
 
-## Why GhostDrop?
+## Run it
 
-GhostDrop is designed to feel fast, secure, and practical for real daily use:
-
-- Send large files over local network with resume support.
-- Share quickly with QR code.
-- Keep transfer experience smooth on desktop and mobile.
-- Optionally expose your receiver link to the internet with Cloudflare Quick Tunnel.
-
-## Core Features
-
-- High-performance transfer server (Go).
-- Resumable uploads with chunked transfer support.
-- Session-based access tokens (with revoke/expiry flow).
-- SHA-256 verification on receiver side.
-- Optional zstd compression.
-- Optional transfer speed limiter.
-- mDNS LAN device discovery.
-- WebRTC module support (P2P mode).
-- Clipboard sync via WebSocket.
-- Plain-text quick notes.
-- Voice memo upload from web receiver.
-- Dark, responsive receiver web UI.
-- Cinematic TUI with QR code and live device map.
-- Optional Cloudflare public tunnel for non-LAN sharing.
-
-## What Was Added/Improved In This Version
-
-- New interactive startup menu (single easy command).
-- Professional terminal branding and menu-driven command selection.
-- Improved mobile compatibility for receiver web page.
-- Enhanced dark "Ghost" visual identity.
-- Voice recording flow stabilization and better recorder state UX.
-- Cloudflare Quick Tunnel integration for public links.
-- Bootstrap step at startup to prepare runtime requirements.
-- Better CLI output presentation for local/public endpoints.
-- CI/release flow improvements and stronger smoke testing.
-
-## Project Structure
-
-```text
-GhostDrop/
-├─ cmd/ghostdrop/            # Main entrypoint
-├─ internal/
-│  ├─ app/                   # App mode launcher
-│  ├─ bootstrap/             # Startup dependency preparation
-│  ├─ config/                # Runtime options
-│  ├─ network/               # mDNS + Cloudflare tunnel helpers
-│  ├─ transfer/              # HTTP transfer server + web assets
-│  ├─ ui/
-│  │  ├─ cli/                # CLI commands and server mode
-│  │  ├─ tui/                # Terminal UI mode
-│  │  └─ gui/                # Wails GUI mode
-│  └─ tests/                 # Smoke and integration tests
-├─ frontend/                 # Frontend source (Vite/React)
-└─ dist/                     # Built binaries
-```
-
-## Requirements
-
-- Go 1.24+
-- Node.js 20+ (for frontend build)
-- npm 9+
-- Optional: cloudflared (for public tunnel mode)
-
-## Quick Start (Recommended)
-
-```bash
-go mod tidy
+```sh
 go build -o ghostdrop ./cmd/ghostdrop
-./ghostdrop
+./ghostdrop --cli --dir ./GhostDropUploads --share-dir ./GhostDropUploads --pin 7391
 ```
 
-This opens the interactive menu with all available modes.
-You can select actions by number directly.
+Use your own PIN. By default the receiver listens on all IPv4 interfaces at port 8787. Put both devices on a trusted LAN and use the printed LAN address on the sending device. Use `--host 127.0.0.1` for a test on one machine, or bind to a specific LAN address instead of every interface. A host firewall or router isolation can stop peer devices from connecting. Stop the receiver when you're done.
 
-## Run Modes
+HTTPS uses a generated self-signed certificate: browsers warn that they cannot verify the receiver's identity. Confirm the address belongs to your receiving machine before proceeding. For a local test, you can use `--tls=false`; this sends file contents and any PIN in clear text. Do not use it on an untrusted network.
 
-### 1) Interactive Menu
+## What the receiver can do
 
-```bash
-./ghostdrop
-```
+- Upload multiple files in chunks, with a queue, progress, pause and retry. Retry from the open page can reuse the existing upload and pick up at the last confirmed chunk. Resume state is in memory and does not survive a receiver restart or a page reload.
+- Save a zero-byte file, keep same-named uploads distinct, and calculate SHA-256 on the receiver for independent comparison with the sender's hash.
+- Show recent transfers and allow expiring share links. Treat all share links as bearer credentials. Without a PIN or static token, the ordinary LAN link is open to devices that can reach it. A temporary link expires after 30 minutes, but does not close an otherwise unprotected receiver.
+- Start a terminal dashboard with `--cli --tui`. The app also has optional zstd, rate limits, mDNS discovery, and web utilities such as quick notes, clipboard, and voice memo. Recording and clipboard features depend on browser support and a secure origin.
 
-### 2) CLI Server Mode
+## Optional and experimental modes
 
-```bash
-./ghostdrop --cli --tls=false --host 0.0.0.0 --port 8787
-```
+- Cloudflare Quick Tunnel is separate from LAN mode, must be explicitly requested, and requires cloudflared to be installed by you. GhostDrop never downloads it automatically. Before using a public tunnel, use a freshly generated random token (at least 24 characters, never an account password), a dedicated empty upload/share directory, and no sensitive files. Tunnel mode was not part of the LAN verification.
+- The Wails desktop dashboard is a prototype. The terminal and browser receiver are the usable path; the desktop panels are not proof of live transfer. The WebRTC module was not tested as an end-to-end sender/receiver path.
 
-### 3) TUI Mode (QR + device map)
+Build from source with Go 1.22 or newer. The browser receiver is embedded; Node is only needed for the experimental desktop frontend (`npm ci && npm run build` in `frontend`).
 
-```bash
-./ghostdrop --cli --tui --tls=false --host 0.0.0.0 --port 8787
-```
-
-### 4) Public Sharing (Cloudflare)
-
-```bash
-./ghostdrop --cli --cloudflare --tls=false --host 0.0.0.0 --port 8787
-```
-
-### 5) TUI + Public Sharing
-
-```bash
-./ghostdrop --cli --tui --cloudflare --tls=false --host 0.0.0.0 --port 8787
-```
-
-## Web Receiver
-
-Open the receiver link shown in terminal output on another device.
-
-Typical examples:
-
-- `http://<your-lan-ip>:8787`
-- `http://<your-lan-ip>:8787/?token=<session-token>`
-
-Receiver supports:
-
-- Drag & drop file uploads.
-- Quick note save.
-- Voice memo upload.
-- Speed limiter control.
-- Clipboard sync events.
-
-## Build Frontend
-
-```bash
-cd frontend
-npm ci
-npm run build
-```
-
-## Build Production Binaries
-
-```bash
-# CLI
-go build -o dist/GhostDrop-CLI-linux-amd64 ./cmd/ghostdrop
-
-# GUI (requires Wails environment and frontend build)
-go build -tags wails -o dist/GhostDrop-GUI-linux-amd64 ./cmd/ghostdrop
-```
-
-## Testing
-
-```bash
+```sh
 go test ./...
+go vet ./...
 ```
 
-## Security and Reliability Notes
-
-- Session token lifecycle includes creation, validation, and explicit revoke.
-- Upload integrity is validated with SHA-256.
-- Resumable uploads reduce restart risk on unstable networks.
-- Optional bandwidth limiting helps prevent network saturation.
-
-## Roadmap Ideas
-
-- Native installers for more operating systems.
-- Richer transfer history UI.
-- Encrypted note mode as optional toggle.
-- More advanced authentication profiles.
-
-## Contributing
-
-Contributions, issues, and suggestions are welcome.
-If you plan major changes, open an issue first to discuss scope and design.
-
-## License
-
-This project is licensed under the terms in the LICENSE file.
-
----
-
-### AI Attribution
-
-This project documentation and part of engineering workflow were prepared with AI assistance.
-
-Signed:
-GitHub Copilot (GPT-5.3-Codex)
+MIT license. Built with AI assistance.
