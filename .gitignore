@@ -1,0 +1,8 @@
+# Local builds and downloaded tools
+/ghostdrop
+/ghostdrop.exe
+/.tools/
+/dist/
+/frontend/node_modules/
+/frontend/dist/
+/GhostDropUploads/
