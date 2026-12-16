@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"crypto/sha256"
+	"crypto/subtle"
 	"crypto/tls"
 	"embed"
 	"encoding/hex"
@@ -12,9 +13,12 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -76,6 +80,8 @@ type shareEntry struct {
 }
 
 type chunkState struct {
+	mu         sync.Mutex
+	finished   bool
 	UploadID   string    `json:"upload_id"`
 	FileName   string    `json:"file_name"`
 	TargetPath string    `json:"target_path"`
@@ -114,7 +120,7 @@ func (s *Server) CreateOneTimeLink(ttl time.Duration) (string, error) {
 		scheme = "https"
 	}
 
-	return fmt.Sprintf("%s://%s:%d/?token=%s", scheme, hostForURL(s.opts.Host), s.opts.Port, token), nil
+	return fmt.Sprintf("%s://%s/?token=%s", scheme, net.JoinHostPort(hostForURL(s.opts.Host), strconv.Itoa(s.opts.Port)), url.QueryEscape(token)), nil
 }
 
 func (s *Server) Start(ctx context.Context) error {
@@ -147,7 +153,7 @@ func (s *Server) Start(ctx context.Context) error {
 	_ = s.loadShares()
 
 	s.httpSrv = &http.Server{
-		Addr:              fmt.Sprintf("%s:%d", s.opts.Host, s.opts.Port),
+		Addr:              net.JoinHostPort(s.opts.Host, strconv.Itoa(s.opts.Port)),
 		Handler:           mux,
 		ReadHeaderTimeout: 10 * time.Second,
 		IdleTimeout:       120 * time.Second,
@@ -204,6 +210,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, _ *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Referrer-Policy", "no-referrer")
 	_, _ = w.Write(page)
 }
 
@@ -279,19 +286,21 @@ func (s *Server) handleUploadStart(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "failed to create upload id", http.StatusInternalServerError)
 		return
 	}
-	target := filepath.Join(s.opts.SaveDir, time.Now().Format("20060102_150405")+"_"+name)
+	target := filepath.Join(s.opts.SaveDir, time.Now().Format("20060102_150405")+"_"+uploadID[:8]+"_"+name)
 	absTarget, err := filepath.Abs(target)
 	if err != nil {
 		http.Error(w, "invalid target path", http.StatusBadRequest)
 		return
 	}
 	tmp := absTarget + ".part"
-
-	state := &chunkState{UploadID: uploadID, FileName: name, TargetPath: absTarget, TempPath: tmp, Offset: 0, UpdatedAt: time.Now()}
-	state.StartedAt = time.Now()
-	if st, err := os.Stat(tmp); err == nil {
-		state.Offset = st.Size()
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	if err != nil {
+		http.Error(w, "could not create upload", http.StatusInternalServerError)
+		return
 	}
+	_ = f.Close()
+	now := time.Now()
+	state := &chunkState{UploadID: uploadID, FileName: name, TargetPath: absTarget, TempPath: tmp, StartedAt: now, UpdatedAt: now}
 
 	s.chunksMu.Lock()
 	s.chunks[uploadID] = state
@@ -318,6 +327,13 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.finished {
+		http.Error(w, "upload already finished", http.StatusConflict)
+		return
+	}
+
 	wantOffset := state.Offset
 	if contentRange := r.Header.Get("Content-Range"); contentRange != "" {
 		start, ok := parseContentRangeStart(contentRange)
@@ -328,8 +344,11 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 		wantOffset = start
 	}
 	if v := r.URL.Query().Get("offset"); v != "" {
-		var parsed int64
-		_, _ = fmt.Sscan(v, &parsed)
+		parsed, err := strconv.ParseInt(v, 10, 64)
+		if err != nil || parsed < 0 {
+			http.Error(w, "invalid offset", http.StatusBadRequest)
+			return
+		}
 		wantOffset = parsed
 	}
 	if wantOffset != state.Offset {
@@ -341,7 +360,7 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	if !s.opts.EnableZstd {
 		compression = ""
 	}
-	bytesWritten, sha, err := appendToChunk(state.TempPath, r.Body, compression, int(s.rateLimit.Load()))
+	bytesWritten, err := appendToChunk(state.TempPath, state.Offset, r.Body, compression, int(s.rateLimit.Load()))
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -352,9 +371,6 @@ func (s *Server) handleUploadChunk(w http.ResponseWriter, r *http.Request) {
 	}
 
 	state.Offset += bytesWritten
-	if sha != "" {
-		state.SHA256 = sha
-	}
 	state.UpdatedAt = time.Now()
 
 	w.Header().Set("Content-Type", "application/json")
@@ -372,7 +388,9 @@ func (s *Server) handleUploadStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
-	_ = json.NewEncoder(w).Encode(state)
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	_ = json.NewEncoder(w).Encode(map[string]any{"upload_id": state.UploadID, "offset": state.Offset, "file_name": state.FileName})
 }
 
 func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
@@ -391,11 +409,18 @@ func (s *Server) handleUploadFinish(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unknown upload id", http.StatusNotFound)
 		return
 	}
+	state.mu.Lock()
+	defer state.mu.Unlock()
+	if state.finished {
+		http.Error(w, "upload already finished", http.StatusConflict)
+		return
+	}
 	if err := os.Rename(state.TempPath, state.TargetPath); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
+	state.finished = true
 	hash, err := fileSHA256(state.TargetPath)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -518,7 +543,7 @@ func (s *Server) handleClipboardWS(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
-	upgrader := websocket.Upgrader{CheckOrigin: func(_ *http.Request) bool { return true }}
+	upgrader := websocket.Upgrader{}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
@@ -770,8 +795,13 @@ func (s *Server) handleShareToken(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "link invalid or expired", http.StatusGone)
 		return
 	}
+	path, allowed := s.isPathShareAllowed(entry.Path)
+	if !allowed {
+		http.NotFound(w, r)
+		return
+	}
 	w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", entry.Name))
-	http.ServeFile(w, r, entry.Path)
+	http.ServeFile(w, r, path)
 }
 
 func (s *Server) publishAndDiscover(ctx context.Context) {
@@ -811,14 +841,12 @@ func (s *Server) isAuthorized(r *http.Request) bool {
 
 	token := tokenFromRequest(r)
 
-	if s.opts.AccessToken != "" {
-		return token == s.opts.AccessToken
-	}
-
 	if token == "" {
+		return s.opts.AccessToken == ""
+	}
+	if s.opts.AccessToken != "" && subtle.ConstantTimeCompare([]byte(token), []byte(s.opts.AccessToken)) == 1 {
 		return true
 	}
-
 	return s.sessions.ValidateSessionToken(token)
 }
 
@@ -834,13 +862,15 @@ func (s *Server) streamPartToDisk(part interface {
 	Read([]byte) (int, error)
 	FileName() string
 }, compression string) (UploadedFile, error) {
-	name := filepath.Base(strings.TrimSpace(part.FileName()))
-	if name == "." || name == "/" || name == "" {
+	name := sanitizeFilename(part.FileName())
+	if name == "" {
 		return UploadedFile{}, errors.New("invalid filename")
 	}
-
-	name = strings.ReplaceAll(name, string(filepath.Separator), "_")
-	target := filepath.Join(s.opts.SaveDir, time.Now().Format("20060102_150405")+"_"+name)
+	id, err := security.NewToken(8)
+	if err != nil {
+		return UploadedFile{}, err
+	}
+	target := filepath.Join(s.opts.SaveDir, time.Now().Format("20060102_150405")+"_"+id+"_"+name)
 
 	absRoot, err := filepath.Abs(s.opts.SaveDir)
 	if err != nil {
@@ -855,7 +885,7 @@ func (s *Server) streamPartToDisk(part interface {
 	}
 
 	tmp := absTarget + ".part"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0644)
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {
 		return UploadedFile{}, err
 	}
@@ -920,8 +950,8 @@ func parseContentRangeStart(contentRange string) (int64, bool) {
 		return 0, false
 	}
 	startPart := span[:dash]
-	var start int64
-	if _, err := fmt.Sscan(startPart, &start); err != nil || start < 0 {
+	start, err := strconv.ParseInt(startPart, 10, 64)
+	if err != nil || start < 0 {
 		return 0, false
 	}
 	return start, true
@@ -1085,6 +1115,10 @@ func (s *Server) isPathShareAllowed(path string) (string, bool) {
 	if err != nil || abs == "" {
 		return "", false
 	}
+	abs, err = filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", false
+	}
 	allowedRoots := []string{s.opts.SaveDir, s.opts.ShareDir}
 	for _, root := range allowedRoots {
 		if strings.TrimSpace(root) == "" {
@@ -1094,36 +1128,37 @@ func (s *Server) isPathShareAllowed(path string) (string, bool) {
 		if err != nil {
 			continue
 		}
-		if abs == absRoot || strings.HasPrefix(abs, absRoot+string(filepath.Separator)) {
+		absRoot, err = filepath.EvalSymlinks(absRoot)
+		if err != nil {
+			continue
+		}
+		rel, err := filepath.Rel(absRoot, abs)
+		if err == nil && rel != "." && filepath.IsLocal(rel) {
 			return abs, true
 		}
 	}
 	return "", false
 }
 
-func appendToChunk(path string, body io.Reader, compression string, rateLimitMB int) (int64, string, error) {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0644)
+func appendToChunk(path string, offset int64, body io.Reader, compression string, rateLimitMB int) (int64, error) {
+	f, err := os.OpenFile(path, os.O_WRONLY, 0)
 	if err != nil {
-		return 0, "", err
+		return 0, err
 	}
 	defer f.Close()
-
+	if _, err := f.Seek(offset, io.SeekStart); err != nil {
+		return 0, err
+	}
 	r, err := wrapCompressionReader(body, compression)
 	if err != nil {
-		return 0, "", err
+		return 0, err
 	}
 	defer r.Close()
-	rReader := newRateLimitedReader(r, rateLimitMB)
-
-	n, err := io.CopyBuffer(f, rReader, make([]byte, 1024*1024))
+	n, err := io.CopyBuffer(f, newRateLimitedReader(r, rateLimitMB), make([]byte, 1024*1024))
 	if err != nil {
-		return 0, "", err
+		return 0, errors.Join(err, f.Truncate(offset))
 	}
-	sha, err := fileSHA256(path)
-	if err != nil {
-		return n, "", err
-	}
-	return n, sha, nil
+	return n, nil
 }
 
 func fileSHA256(path string) (string, error) {
@@ -1141,7 +1176,7 @@ func fileSHA256(path string) (string, error) {
 
 func sanitizeFilename(name string) string {
 	name = filepath.Base(strings.TrimSpace(name))
-	if name == "" || name == "." || name == "/" {
+	if name == "" || name == "." || name == ".." || name == "/" {
 		return ""
 	}
 	name = strings.ReplaceAll(name, "/", "_")
@@ -1150,13 +1185,37 @@ func sanitizeFilename(name string) string {
 }
 
 func (s *Server) shareHandler() http.Handler {
-	fs := http.FileServer(http.Dir(s.opts.ShareDir))
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if !s.isAuthorized(r) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return
 		}
-		http.StripPrefix("/share/", fs).ServeHTTP(w, r)
+		rel := filepath.FromSlash(strings.TrimPrefix(r.URL.Path, "/share/"))
+		if !filepath.IsLocal(rel) {
+			http.NotFound(w, r)
+			return
+		}
+		root, rootErr := filepath.EvalSymlinks(s.opts.ShareDir)
+		path, pathErr := filepath.EvalSymlinks(filepath.Join(s.opts.ShareDir, rel))
+		inside, relErr := filepath.Rel(root, path)
+		if rootErr != nil || pathErr != nil || relErr != nil || !filepath.IsLocal(inside) {
+			http.NotFound(w, r)
+			return
+		}
+		for _, part := range strings.Split(inside, string(filepath.Separator)) {
+			if strings.HasPrefix(part, ".") || strings.HasSuffix(part, ".part") {
+				http.NotFound(w, r)
+				return
+			}
+		}
+		info, err := os.Stat(path)
+		if err != nil || !info.Mode().IsRegular() {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Disposition", fmt.Sprintf("attachment; filename=%q", filepath.Base(path)))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		http.ServeFile(w, r, path)
 	})
 }
 
