@@ -9,6 +9,7 @@ import (
 	"encoding/hex"
 	"encoding/pem"
 	"math/big"
+	"net"
 	"time"
 )
 
@@ -44,7 +45,18 @@ func GenerateSelfSignedCert(host string) (tls.Certificate, error) {
 		DNSNames:              []string{"localhost", "ghostdrop.local"},
 	}
 
-	if host != "" && host != "0.0.0.0" {
+	tmpl.IPAddresses = []net.IP{net.IPv4(127, 0, 0, 1), net.IPv6loopback}
+	if ip := net.ParseIP(host); ip != nil && !ip.IsUnspecified() {
+		tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+	} else if host == "" || host == "0.0.0.0" || host == "::" {
+		addrs, _ := net.InterfaceAddrs()
+		for _, addr := range addrs {
+			ip, _, err := net.ParseCIDR(addr.String())
+			if err == nil && (ip.IsPrivate() || ip.IsLinkLocalUnicast()) {
+				tmpl.IPAddresses = append(tmpl.IPAddresses, ip)
+			}
+		}
+	} else {
 		tmpl.DNSNames = append(tmpl.DNSNames, host)
 	}
 
