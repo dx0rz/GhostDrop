@@ -3,6 +3,7 @@ package tui
 import (
 	"context"
 	"fmt"
+	"net/url"
 	"os"
 	"os/signal"
 	"strconv"
@@ -74,6 +75,9 @@ func Run(opts config.Options) error {
 
 	// Start Cloudflare tunnel if enabled
 	if opts.EnableCloudflare {
+		if len(strings.TrimSpace(opts.AccessToken)) < 24 {
+			return fmt.Errorf("public tunnel requires a random --token of at least 24 characters; use --cli --tui --cloudflare --token")
+		}
 		if !network.IsCloudflareAvailable() {
 			return fmt.Errorf("cloudflare mode requested but cloudflared is unavailable\n%s", network.InstallCloudflarePrompt())
 		} else {
@@ -81,8 +85,8 @@ func Run(opts config.Options) error {
 				m.tunnel = tunnel
 				m.tunnelURL = tunnel.PublicURL()
 				fmt.Fprintf(os.Stderr, "✓ Cloudflare tunnel started: %s\n", m.tunnelURL)
-				m.urls = []string{m.tunnelURL}
-				m.qrURL = m.tunnelURL
+				m.qrURL = m.tunnelURL + "/?token=" + url.QueryEscape(opts.AccessToken)
+				m.urls = []string{m.qrURL}
 				m.oneTime = ""
 			} else {
 				return fmt.Errorf("cloudflare tunnel failed: %w", err)
@@ -202,7 +206,7 @@ func (m model) View() string {
 		Padding(0, 1).
 		Render(
 			lipgloss.NewStyle().Foreground(accent).Bold(true).Render("SCAN QR TO OPEN") + "\n" +
-			lipgloss.NewStyle().Foreground(fg).Render(qrText),
+				lipgloss.NewStyle().Foreground(fg).Render(qrText),
 		)
 
 	devices := strings.Builder{}
